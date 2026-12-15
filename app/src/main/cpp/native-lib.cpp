@@ -1,9 +1,289 @@
 
 #include <jni.h>
+#include "compute_shader_spv.h"
 #include <vulkan/vulkan.h>
 #include <string>
 #include <vector>
 #include <sstream>
+
+
+static bool runComputeShaderTest(
+    VkPhysicalDevice gpu,
+    VkDevice device,
+    VkQueue queue,
+    uint32_t queueFamilyIndex,
+    std::ostringstream& info
+) {
+    VkBuffer buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+    VkShaderModule shader = VK_NULL_HANDLE;
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+
+    bool passed = false;
+
+    do {
+        VkBufferCreateInfo bufferInfo{};
+        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bufferInfo.size = 4 * sizeof(uint32_t);
+        bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+        if (vkCreateBuffer(device, &bufferInfo, nullptr, &buffer) != VK_SUCCESS)
+            break;
+
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, buffer, &requirements);
+
+        VkPhysicalDeviceMemoryProperties memoryProps{};
+        vkGetPhysicalDeviceMemoryProperties(gpu, &memoryProps);
+
+        uint32_t memoryType = UINT32_MAX;
+        for (uint32_t i = 0; i < memoryProps.memoryTypeCount; i++) {
+            VkMemoryPropertyFlags flags =
+                memoryProps.memoryTypes[i].propertyFlags;
+
+            if ((requirements.memoryTypeBits & (1u << i)) &&
+                (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+                memoryType = i;
+                break;
+            }
+        }
+
+        if (memoryType == UINT32_MAX)
+            break;
+
+        VkMemoryAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = memoryType;
+
+        if (vkAllocateMemory(device, &allocation, nullptr, &memory) != VK_SUCCESS)
+            break;
+
+        if (vkBindBufferMemory(device, buffer, memory, 0) != VK_SUCCESS)
+            break;
+
+        void* mapped = nullptr;
+        if (vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+            break;
+
+        uint32_t* values = static_cast<uint32_t*>(mapped);
+        values[0] = 1;
+        values[1] = 2;
+        values[2] = 3;
+        values[3] = 4;
+        vkUnmapMemory(device, memory);
+
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding = 0;
+        binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        binding.descriptorCount = 1;
+        binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+
+        VkDescriptorSetLayoutCreateInfo setInfo{};
+        setInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        setInfo.bindingCount = 1;
+        setInfo.pBindings = &binding;
+
+        if (vkCreateDescriptorSetLayout(
+            device, &setInfo, nullptr, &setLayout) != VK_SUCCESS)
+            break;
+
+        VkPipelineLayoutCreateInfo layoutInfo{};
+        layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        layoutInfo.setLayoutCount = 1;
+        layoutInfo.pSetLayouts = &setLayout;
+
+        if (vkCreatePipelineLayout(
+            device, &layoutInfo, nullptr, &pipelineLayout) != VK_SUCCESS)
+            break;
+
+        VkShaderModuleCreateInfo shaderInfo{};
+        shaderInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        shaderInfo.codeSize = computeShaderSpvSize;
+        shaderInfo.pCode = computeShaderSpv;
+
+        if (vkCreateShaderModule(
+            device, &shaderInfo, nullptr, &shader) != VK_SUCCESS)
+            break;
+
+        VkPipelineShaderStageCreateInfo stage{};
+        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        stage.module = shader;
+        stage.pName = "main";
+
+        VkComputePipelineCreateInfo pipelineInfo{};
+        pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        pipelineInfo.stage = stage;
+        pipelineInfo.layout = pipelineLayout;
+
+        if (vkCreateComputePipelines(
+            device, VK_NULL_HANDLE, 1, &pipelineInfo,
+            nullptr, &pipeline) != VK_SUCCESS)
+            break;
+
+        VkDescriptorPoolSize poolSize{};
+        poolSize.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSize.descriptorCount = 1;
+
+        VkDescriptorPoolCreateInfo poolInfo{};
+        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        poolInfo.maxSets = 1;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+
+        if (vkCreateDescriptorPool(
+            device, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS)
+            break;
+
+        VkDescriptorSetAllocateInfo setAllocation{};
+        setAllocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        setAllocation.descriptorPool = descriptorPool;
+        setAllocation.descriptorSetCount = 1;
+        setAllocation.pSetLayouts = &setLayout;
+
+        VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+        if (vkAllocateDescriptorSets(
+            device, &setAllocation, &descriptorSet) != VK_SUCCESS)
+            break;
+
+        VkDescriptorBufferInfo descriptorBuffer{};
+        descriptorBuffer.buffer = buffer;
+        descriptorBuffer.offset = 0;
+        descriptorBuffer.range = 4 * sizeof(uint32_t);
+
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = descriptorSet;
+        write.dstBinding = 0;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &descriptorBuffer;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+
+        VkCommandPoolCreateInfo commandPoolInfo{};
+        commandPoolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        commandPoolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+        commandPoolInfo.queueFamilyIndex = queueFamilyIndex;
+
+        if (vkCreateCommandPool(
+            device, &commandPoolInfo, nullptr, &commandPool) != VK_SUCCESS)
+            break;
+
+        VkCommandBufferAllocateInfo commandAllocation{};
+        commandAllocation.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        commandAllocation.commandPool = commandPool;
+        commandAllocation.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        commandAllocation.commandBufferCount = 1;
+
+        if (vkAllocateCommandBuffers(
+            device, &commandAllocation, &commandBuffer) != VK_SUCCESS)
+            break;
+
+        VkCommandBufferBeginInfo beginInfo{};
+        beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+        if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS)
+            break;
+
+        vkCmdBindPipeline(
+            commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+
+        vkCmdBindDescriptorSets(
+            commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+            pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+
+        vkCmdDispatch(commandBuffer, 4, 1, 1);
+
+        VkMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT,
+            0, 1, &barrier, 0, nullptr, 0, nullptr);
+
+        if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS)
+            break;
+
+        VkFenceCreateInfo fenceInfo{};
+        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+
+        if (vkCreateFence(device, &fenceInfo, nullptr, &fence) != VK_SUCCESS)
+            break;
+
+        VkSubmitInfo submit{};
+        submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        submit.commandBufferCount = 1;
+        submit.pCommandBuffers = &commandBuffer;
+
+        if (vkQueueSubmit(queue, 1, &submit, fence) != VK_SUCCESS)
+            break;
+
+        if (vkWaitForFences(
+            device, 1, &fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+            break;
+
+        if (vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped) != VK_SUCCESS)
+            break;
+
+        values = static_cast<uint32_t*>(mapped);
+        passed = values[0] == 3 &&
+                 values[1] == 5 &&
+                 values[2] == 7 &&
+                 values[3] == 9;
+
+        info << "\n[COMPUTE SHADER TEST]\n";
+        info << "Pipeline Creation: PASS\n";
+        info << "GPU Dispatch: PASS\n";
+        info << "Output: "
+             << values[0] << ", "
+             << values[1] << ", "
+             << values[2] << ", "
+             << values[3] << "\n";
+        info << "Compute Result: "
+             << (passed ? "PASS" : "FAIL") << "\n";
+
+        vkUnmapMemory(device, memory);
+
+    } while (false);
+
+    if (fence != VK_NULL_HANDLE)
+        vkDestroyFence(device, fence, nullptr);
+    if (commandPool != VK_NULL_HANDLE)
+        vkDestroyCommandPool(device, commandPool, nullptr);
+    if (descriptorPool != VK_NULL_HANDLE)
+        vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+    if (pipeline != VK_NULL_HANDLE)
+        vkDestroyPipeline(device, pipeline, nullptr);
+    if (shader != VK_NULL_HANDLE)
+        vkDestroyShaderModule(device, shader, nullptr);
+    if (pipelineLayout != VK_NULL_HANDLE)
+        vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
+    if (setLayout != VK_NULL_HANDLE)
+        vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+    if (buffer != VK_NULL_HANDLE)
+        vkDestroyBuffer(device, buffer, nullptr);
+    if (memory != VK_NULL_HANDLE)
+        vkFreeMemory(device, memory, nullptr);
+
+    if (!passed)
+        info << "\n[COMPUTE SHADER TEST]\nCompute Test: FAIL\n";
+
+    return passed;
+}
 
 extern "C"
 JNIEXPORT jstring JNICALL
@@ -76,7 +356,8 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
 
     for (uint32_t i = 0; i < queueFamilyCount; i++) {
         if (queueFamilies[i].queueCount > 0 &&
-            (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+            (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+            (queueFamilies[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
             selectedQueueFamily = i;
             break;
         }
@@ -666,6 +947,14 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     } else {
         info << "Transfer Buffer Setup: FAIL\n";
     }
+
+    runComputeShaderTest(
+        gpu,
+        logicalDevice,
+        graphicsQueue,
+        selectedQueueFamily,
+        info
+    );
 
     if (sourceBuffer != VK_NULL_HANDLE) {
         vkDestroyBuffer(logicalDevice, sourceBuffer, nullptr);
