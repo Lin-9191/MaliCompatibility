@@ -248,7 +248,7 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     } else {
         info << "Extension enumeration failed.\n";
     }
-        info << "\n[VULKAN BUFFER TEST]\n";
+    info << "\n[VULKAN BUFFER TEST]\n";
 
     VkBufferCreateInfo bufferInfo{};
     bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -269,7 +269,83 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     if (bufferResult == VK_SUCCESS) {
         info << "Buffer Creation: PASS\n";
         info << "Buffer Size: 1024 bytes\n";
+
+        VkMemoryRequirements memRequirements{};
+        vkGetBufferMemoryRequirements(
+            logicalDevice,
+            testBuffer,
+            &memRequirements
+        );
+
+        info << "Required Memory Size: "
+             << memRequirements.size << " bytes\n";
+        info << "Memory Alignment: "
+             << memRequirements.alignment << " bytes\n";
+        info << "Memory Type Bits: "
+             << memRequirements.memoryTypeBits << "\n";
+
+        VkPhysicalDeviceMemoryProperties memoryProperties{};
+        vkGetPhysicalDeviceMemoryProperties(
+            gpu,
+            &memoryProperties
+        );
+
+        uint32_t memoryTypeIndex = UINT32_MAX;
+
+        for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; i++) {
+            if (memRequirements.memoryTypeBits & (1u << i)) {
+                memoryTypeIndex = i;
+                break;
+            }
+        }
+
+        VkDeviceMemory bufferMemory = VK_NULL_HANDLE;
+
+        if (memoryTypeIndex != UINT32_MAX) {
+            info << "Compatible Memory Type: "
+                 << memoryTypeIndex << "\n";
+
+            VkMemoryAllocateInfo allocInfo{};
+            allocInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocInfo.allocationSize = memRequirements.size;
+            allocInfo.memoryTypeIndex = memoryTypeIndex;
+
+            VkResult allocResult = vkAllocateMemory(
+                logicalDevice,
+                &allocInfo,
+                nullptr,
+                &bufferMemory
+            );
+
+            if (allocResult == VK_SUCCESS) {
+                info << "Memory Allocation: PASS\n";
+
+                VkResult bindResult = vkBindBufferMemory(
+                    logicalDevice,
+                    testBuffer,
+                    bufferMemory,
+                    0
+                );
+
+                if (bindResult == VK_SUCCESS) {
+                    info << "Buffer Memory Binding: PASS\n";
+                } else {
+                    info << "Buffer Memory Binding: FAIL\n";
+                    info << "VkResult: " << bindResult << "\n";
+                }
+            } else {
+                info << "Memory Allocation: FAIL\n";
+                info << "VkResult: " << allocResult << "\n";
+            }
+        } else {
+            info << "Compatible Memory Type: NOT FOUND\n";
+        }
+
         vkDestroyBuffer(logicalDevice, testBuffer, nullptr);
+
+        if (bufferMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(logicalDevice, bufferMemory, nullptr);
+        }
     } else {
         info << "Buffer Creation: FAIL\n";
         info << "VkResult: " << bufferResult << "\n";
