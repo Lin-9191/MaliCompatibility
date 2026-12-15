@@ -200,6 +200,32 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     } else {
         info << "Extension enumeration failed.\n";
     }
+        info << "\n[VULKAN BUFFER TEST]\n";
+
+    VkBufferCreateInfo bufferInfo{};
+    bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bufferInfo.size = 1024;
+    bufferInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                       VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+    VkBuffer testBuffer = VK_NULL_HANDLE;
+
+    VkResult bufferResult = vkCreateBuffer(
+        gpu,
+        &bufferInfo,
+        nullptr,
+        &testBuffer
+    );
+
+    if (bufferResult == VK_SUCCESS) {
+        info << "Buffer Creation: PASS\n";
+        info << "Buffer Size: 1024 bytes\n";
+        vkDestroyBuffer(gpu, testBuffer, nullptr);
+    } else {
+        info << "Buffer Creation: FAIL\n";
+        info << "VkResult: " << bufferResult << "\n";
+    }
 
     vkDestroyInstance(instance, nullptr);
 
