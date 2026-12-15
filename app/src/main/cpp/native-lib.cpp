@@ -1,13 +1,17 @@
+
 #include <jni.h>
 #include <vulkan/vulkan.h>
 #include <string>
 #include <vector>
+#include <sstream>
 
 extern "C"
 JNIEXPORT jstring JNICALL
 Java_com_malicompatibility_MainActivity_getGpuInfo(
         JNIEnv* env,
         jobject /* this */) {
+
+    std::ostringstream info;
 
     VkApplicationInfo appInfo{};
     appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -25,44 +29,179 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     );
 
     if (result != VK_SUCCESS) {
-        return env->NewStringUTF("Vulkan instance creation failed.");
+        return env->NewStringUTF(
+            "ERROR: Vulkan instance creation failed."
+        );
     }
 
-    uint32_t count = 0;
+    uint32_t deviceCount = 0;
 
     result = vkEnumeratePhysicalDevices(
-        instance, &count, nullptr
+        instance, &deviceCount, nullptr
     );
 
-    if (result != VK_SUCCESS || count == 0) {
+    if (result != VK_SUCCESS || deviceCount == 0) {
         vkDestroyInstance(instance, nullptr);
-        return env->NewStringUTF("No Vulkan GPU detected.");
+        return env->NewStringUTF(
+            "ERROR: No Vulkan GPU detected."
+        );
     }
 
-    std::vector<VkPhysicalDevice> devices(count);
+    std::vector<VkPhysicalDevice> devices(deviceCount);
 
     result = vkEnumeratePhysicalDevices(
-        instance, &count, devices.data()
+        instance, &deviceCount, devices.data()
     );
 
     if (result != VK_SUCCESS) {
         vkDestroyInstance(instance, nullptr);
-        return env->NewStringUTF("GPU enumeration failed.");
+        return env->NewStringUTF(
+            "ERROR: GPU enumeration failed."
+        );
     }
 
-    VkPhysicalDeviceProperties properties{};
-    vkGetPhysicalDeviceProperties(devices[0], &properties);
+    VkPhysicalDevice gpu = devices[0];
 
-    std::string info =
-        "GPU: " + std::string(properties.deviceName) +
-        "\nVulkan API: " +
-        std::to_string(VK_VERSION_MAJOR(properties.apiVersion)) +
-        "." +
-        std::to_string(VK_VERSION_MINOR(properties.apiVersion)) +
-        "." +
-        std::to_string(VK_VERSION_PATCH(properties.apiVersion));
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(gpu, &properties);
+
+    VkPhysicalDeviceFeatures features{};
+    vkGetPhysicalDeviceFeatures(gpu, &features);
+
+    info << "=== MALI COMPATIBILITY ===\n\n";
+
+    info << "[GPU INFORMATION]\n";
+    info << "GPU: " << properties.deviceName << "\n";
+    info << "Vendor ID: " << properties.vendorID << "\n";
+    info << "Device ID: " << properties.deviceID << "\n";
+    info << "Driver Version: " << properties.driverVersion << "\n";
+
+    info << "Vulkan API: "
+         << VK_VERSION_MAJOR(properties.apiVersion) << "."
+         << VK_VERSION_MINOR(properties.apiVersion) << "."
+         << VK_VERSION_PATCH(properties.apiVersion) << "\n\n";
+
+    info << "[GPU LIMITS]\n";
+    info << "Max 2D Texture: "
+         << properties.limits.maxImageDimension2D << "\n";
+
+    info << "Max 3D Texture: "
+         << properties.limits.maxImageDimension3D << "\n";
+
+    info << "Max Cube Texture: "
+         << properties.limits.maxImageDimensionCube << "\n";
+
+    info << "Max Bound Descriptor Sets: "
+         << properties.limits.maxBoundDescriptorSets << "\n";
+
+    info << "Max Compute Workgroup Invocations: "
+         << properties.limits.maxComputeWorkGroupInvocations << "\n\n";
+
+    info << "[QUEUE FAMILIES]\n";
+
+    uint32_t queueCount = 0;
+
+    vkGetPhysicalDeviceQueueFamilyProperties(
+        gpu, &queueCount, nullptr
+    );
+
+    std::vector<VkQueueFamilyProperties> queues(queueCount);
+
+    vkGetPhysicalDeviceQueueFamilyProperties(
+        gpu, &queueCount, queues.data()
+    );
+
+    for (uint32_t i = 0; i < queueCount; i++) {
+        info << "Queue " << i << ": "
+             << queues[i].queueCount << " queues";
+
+        if (queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+            info << " [GRAPHICS]";
+
+        if (queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT)
+            info << " [COMPUTE]";
+
+        if (queues[i].queueFlags & VK_QUEUE_TRANSFER_BIT)
+            info << " [TRANSFER]";
+
+        info << "\n";
+    }
+
+    info << "\n[GPU MEMORY]\n";
+
+    VkPhysicalDeviceMemoryProperties memory{};
+
+    vkGetPhysicalDeviceMemoryProperties(gpu, &memory);
+
+    info << "Memory Heaps: " << memory.memoryHeapCount << "\n";
+
+    for (uint32_t i = 0; i < memory.memoryHeapCount; i++) {
+        double sizeMB =
+            static_cast<double>(memory.memoryHeaps[i].size)
+            / (1024.0 * 1024.0);
+
+        info << "Heap " << i << ": "
+             << static_cast<unsigned long long>(sizeMB)
+             << " MB";
+
+        if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+            info << " [DEVICE LOCAL]";
+
+        info << "\n";
+    }
+
+    info << "\n[FEATURE SUPPORT]\n";
+
+    info << "Geometry Shader: "
+         << (features.geometryShader ? "YES" : "NO") << "\n";
+
+    info << "Tessellation Shader: "
+         << (features.tessellationShader ? "YES" : "NO") << "\n";
+
+    info << "Texture Compression ASTC LDR: "
+         << (features.textureCompressionASTC_LDR ? "YES" : "NO") << "\n";
+
+    info << "Texture Compression BC: "
+         << (features.textureCompressionBC ? "YES" : "NO") << "\n";
+
+    info << "Texture Compression ETC2: "
+         << (features.textureCompressionETC2 ? "YES" : "NO") << "\n";
+
+    info << "Shader Int64: "
+         << (features.shaderInt64 ? "YES" : "NO") << "\n";
+
+    info << "Multi Draw Indirect: "
+         << (features.multiDrawIndirect ? "YES" : "NO") << "\n";
+
+    info << "\n[DEVICE EXTENSIONS]\n";
+
+    uint32_t extensionCount = 0;
+
+    result = vkEnumerateDeviceExtensionProperties(
+        gpu, nullptr, &extensionCount, nullptr
+    );
+
+    if (result == VK_SUCCESS && extensionCount > 0) {
+        std::vector<VkExtensionProperties> extensions(
+            extensionCount
+        );
+
+        result = vkEnumerateDeviceExtensionProperties(
+            gpu, nullptr, &extensionCount, extensions.data()
+        );
+
+        if (result == VK_SUCCESS) {
+            info << "Extension Count: " << extensionCount << "\n";
+
+            for (uint32_t i = 0; i < extensionCount; i++) {
+                info << "- " << extensions[i].extensionName << "\n";
+            }
+        }
+    } else {
+        info << "Extension enumeration failed.\n";
+    }
 
     vkDestroyInstance(instance, nullptr);
 
-    return env->NewStringUTF(info.c_str());
+    return env->NewStringUTF(info.str().c_str());
 }
