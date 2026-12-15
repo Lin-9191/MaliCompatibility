@@ -1,5 +1,7 @@
 
 #include <jni.h>
+#include "graphics_shader_spv.h"
+#include "graphics_render_test.h"
 #include "compute_shader_spv.h"
 #include <vulkan/vulkan.h>
 #include <string>
@@ -949,6 +951,14 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     }
 
     runComputeShaderTest(
+        gpu,
+        logicalDevice,
+        graphicsQueue,
+        selectedQueueFamily,
+        info
+    );
+
+    runGraphicsRenderingTest(
         gpu,
         logicalDevice,
         graphicsQueue,
