@@ -62,6 +62,55 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
 
     VkPhysicalDevice gpu = devices[0];
 
+        uint32_t queueFamilyCount = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(
+        gpu, &queueFamilyCount, nullptr
+    );
+
+    std::vector<VkQueueFamilyProperties> queueFamilies(queueFamilyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(
+        gpu, &queueFamilyCount, queueFamilies.data()
+    );
+
+    uint32_t selectedQueueFamily = UINT32_MAX;
+
+    for (uint32_t i = 0; i < queueFamilyCount; i++) {
+        if (queueFamilies[i].queueCount > 0 &&
+            (queueFamilies[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+            selectedQueueFamily = i;
+            break;
+        }
+    }
+
+    if (selectedQueueFamily == UINT32_MAX) {
+        vkDestroyInstance(instance, nullptr);
+        return "No graphics queue family available.";
+    }
+
+    float queuePriority = 1.0f;
+
+    VkDeviceQueueCreateInfo queueCreateInfo{};
+    queueCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    queueCreateInfo.queueFamilyIndex = selectedQueueFamily;
+    queueCreateInfo.queueCount = 1;
+    queueCreateInfo.pQueuePriorities = &queuePriority;
+
+    VkDeviceCreateInfo deviceCreateInfo{};
+    deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    deviceCreateInfo.queueCreateInfoCount = 1;
+    deviceCreateInfo.pQueueCreateInfos = &queueCreateInfo;
+
+    VkDevice logicalDevice = VK_NULL_HANDLE;
+
+    VkResult deviceResult = vkCreateDevice(
+        gpu, &deviceCreateInfo, nullptr, &logicalDevice
+    );
+
+    if (deviceResult != VK_SUCCESS) {
+        vkDestroyInstance(instance, nullptr);
+        return "Logical Device Creation: FAIL";
+    }
+
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(gpu, &properties);
 
@@ -212,7 +261,7 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     VkBuffer testBuffer = VK_NULL_HANDLE;
 
     VkResult bufferResult = vkCreateBuffer(
-        gpu,
+        logicalDevice,
         &bufferInfo,
         nullptr,
         &testBuffer
@@ -221,12 +270,13 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     if (bufferResult == VK_SUCCESS) {
         info << "Buffer Creation: PASS\n";
         info << "Buffer Size: 1024 bytes\n";
-        vkDestroyBuffer(gpu, testBuffer, nullptr);
+        vkDestroyBuffer(logicalDevice, testBuffer, nullptr);
     } else {
         info << "Buffer Creation: FAIL\n";
         info << "VkResult: " << bufferResult << "\n";
     }
 
+    vkDestroyDevice(logicalDevice, nullptr);
     vkDestroyInstance(instance, nullptr);
 
     return env->NewStringUTF(info.str().c_str());
