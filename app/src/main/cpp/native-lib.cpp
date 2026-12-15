@@ -293,7 +293,11 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
         uint32_t memoryTypeIndex = UINT32_MAX;
 
         for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; i++) {
-            if (memRequirements.memoryTypeBits & (1u << i)) {
+            if ((memRequirements.memoryTypeBits & (1u << i)) &&
+                (memoryProperties.memoryTypes[i].propertyFlags &
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                (memoryProperties.memoryTypes[i].propertyFlags &
+                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
                 memoryTypeIndex = i;
                 break;
             }
@@ -329,6 +333,33 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
 
                 if (bindResult == VK_SUCCESS) {
                     info << "Buffer Memory Binding: PASS\n";
+
+                    void* mappedData = nullptr;
+                    VkResult mapResult = vkMapMemory(
+                        logicalDevice,
+                        bufferMemory,
+                        0,
+                        memRequirements.size,
+                        0,
+                        &mappedData
+                    );
+
+                    if (mapResult == VK_SUCCESS) {
+                        uint32_t* testData = static_cast<uint32_t*>(mappedData);
+                        testData[0] = 0x12345678;
+
+                        if (testData[0] == 0x12345678) {
+                            info << "Memory Mapping: PASS\n";
+                            info << "CPU Write/Read Test: PASS\n";
+                        } else {
+                            info << "CPU Write/Read Test: FAIL\n";
+                        }
+
+                        vkUnmapMemory(logicalDevice, bufferMemory);
+                    } else {
+                        info << "Memory Mapping: FAIL\n";
+                        info << "VkResult: " << mapResult << "\n";
+                    }
                 } else {
                     info << "Buffer Memory Binding: FAIL\n";
                     info << "VkResult: " << bindResult << "\n";
