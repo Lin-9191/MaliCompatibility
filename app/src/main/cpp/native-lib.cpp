@@ -110,6 +110,77 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
         return env->NewStringUTF("Logical Device Creation: FAIL");
     }
 
+    VkQueue graphicsQueue = VK_NULL_HANDLE;
+    vkGetDeviceQueue(
+        logicalDevice,
+        selectedQueueFamily,
+        0,
+        &graphicsQueue
+    );
+    if (graphicsQueue == VK_NULL_HANDLE) {
+        vkDestroyDevice(logicalDevice, nullptr);
+        vkDestroyInstance(instance, nullptr);
+        return env->NewStringUTF("Graphics Queue: FAIL");
+    }
+
+    VkCommandPoolCreateInfo poolInfo{};
+    poolInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    poolInfo.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+    poolInfo.queueFamilyIndex = selectedQueueFamily;
+
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    VkResult poolResult = vkCreateCommandPool(
+        logicalDevice,
+        &poolInfo,
+        nullptr,
+        &commandPool
+    );
+
+    if (poolResult != VK_SUCCESS) {
+        vkDestroyDevice(logicalDevice, nullptr);
+        vkDestroyInstance(instance, nullptr);
+        return env->NewStringUTF("Command Pool Creation: FAIL");
+    }
+
+
+    VkCommandBufferAllocateInfo commandBufferInfo{};
+    commandBufferInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    commandBufferInfo.commandPool = commandPool;
+    commandBufferInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandBufferInfo.commandBufferCount = 1;
+
+    VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+    VkResult commandBufferResult = vkAllocateCommandBuffers(
+        logicalDevice,
+        &commandBufferInfo,
+        &commandBuffer
+    );
+
+    if (commandBufferResult != VK_SUCCESS) {
+        vkDestroyCommandPool(logicalDevice, commandPool, nullptr);
+        vkDestroyDevice(logicalDevice, nullptr);
+        vkDestroyInstance(instance, nullptr);
+        return env->NewStringUTF("Command Buffer Allocation: FAIL");
+    }
+
+    VkFenceCreateInfo fenceInfo{};
+    fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+
+    VkFence transferFence = VK_NULL_HANDLE;
+    VkResult fenceResult = vkCreateFence(
+        logicalDevice,
+        &fenceInfo,
+        nullptr,
+        &transferFence
+    );
+
+    if (fenceResult != VK_SUCCESS) {
+        vkDestroyCommandPool(logicalDevice, commandPool, nullptr);
+        vkDestroyDevice(logicalDevice, nullptr);
+        vkDestroyInstance(instance, nullptr);
+        return env->NewStringUTF("Fence Creation: FAIL");
+    }
+
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(gpu, &properties);
 
@@ -381,6 +452,236 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
         info << "Buffer Creation: FAIL\n";
         info << "VkResult: " << bufferResult << "\n";
     }
+
+
+    info << "\n[VULKAN GPU BUFFER TRANSFER TEST]\n";
+
+    VkBuffer sourceBuffer = VK_NULL_HANDLE;
+    VkBuffer destinationBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory sourceMemory = VK_NULL_HANDLE;
+    VkDeviceMemory destinationMemory = VK_NULL_HANDLE;
+
+    auto createHostBuffer = [&](VkBufferUsageFlags usage,
+                                VkBuffer& buffer,
+                                VkDeviceMemory& memory) -> bool {
+        VkBufferCreateInfo createInfo{};
+        createInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        createInfo.size = 16;
+        createInfo.usage = usage;
+        createInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+
+        if (vkCreateBuffer(logicalDevice, &createInfo, nullptr,
+                           &buffer) != VK_SUCCESS) {
+            return false;
+        }
+
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(
+            logicalDevice, buffer, &requirements
+        );
+
+        VkPhysicalDeviceMemoryProperties memProps{};
+        vkGetPhysicalDeviceMemoryProperties(gpu, &memProps);
+
+        uint32_t typeIndex = UINT32_MAX;
+
+        for (uint32_t i = 0; i < memProps.memoryTypeCount; i++) {
+            VkMemoryPropertyFlags flags =
+                memProps.memoryTypes[i].propertyFlags;
+
+            if ((requirements.memoryTypeBits & (1u << i)) &&
+                (flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+                (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)) {
+                typeIndex = i;
+                break;
+            }
+        }
+
+        if (typeIndex == UINT32_MAX) {
+            vkDestroyBuffer(logicalDevice, buffer, nullptr);
+            buffer = VK_NULL_HANDLE;
+            return false;
+        }
+
+        VkMemoryAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = typeIndex;
+
+        if (vkAllocateMemory(logicalDevice, &allocation, nullptr,
+                             &memory) != VK_SUCCESS) {
+            vkDestroyBuffer(logicalDevice, buffer, nullptr);
+            buffer = VK_NULL_HANDLE;
+            return false;
+        }
+
+        if (vkBindBufferMemory(logicalDevice, buffer, memory, 0)
+            != VK_SUCCESS) {
+            vkFreeMemory(logicalDevice, memory, nullptr);
+            memory = VK_NULL_HANDLE;
+            vkDestroyBuffer(logicalDevice, buffer, nullptr);
+            buffer = VK_NULL_HANDLE;
+            return false;
+        }
+
+        return true;
+    };
+
+    bool transferReady =
+        createHostBuffer(VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                         sourceBuffer, sourceMemory) &&
+        createHostBuffer(VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                         destinationBuffer, destinationMemory);
+
+    if (transferReady) {
+        uint32_t sourceData[4] = {
+            0x12345678, 0xABCDEF01,
+            0x87654321, 0x10203040
+        };
+
+        void* sourceMapped = nullptr;
+
+        if (vkMapMemory(logicalDevice, sourceMemory, 0, 16, 0,
+                        &sourceMapped) == VK_SUCCESS) {
+            uint32_t* values = static_cast<uint32_t*>(sourceMapped);
+
+            for (int i = 0; i < 4; i++) {
+                values[i] = sourceData[i];
+            }
+
+            vkUnmapMemory(logicalDevice, sourceMemory);
+
+            VkCommandBufferBeginInfo beginInfo{};
+            beginInfo.sType =
+                VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            beginInfo.flags =
+                VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+            VkResult beginResult =
+                vkBeginCommandBuffer(commandBuffer, &beginInfo);
+
+            if (beginResult == VK_SUCCESS) {
+                VkBufferCopy copyRegion{};
+                copyRegion.size = 16;
+
+                vkCmdCopyBuffer(
+                    commandBuffer,
+                    sourceBuffer,
+                    destinationBuffer,
+                    1,
+                    &copyRegion
+                );
+
+                VkBufferMemoryBarrier transferBarrier{};
+                transferBarrier.sType =
+                    VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                transferBarrier.srcAccessMask =
+                    VK_ACCESS_TRANSFER_WRITE_BIT;
+                transferBarrier.dstAccessMask =
+                    VK_ACCESS_HOST_READ_BIT;
+                transferBarrier.srcQueueFamilyIndex =
+                    VK_QUEUE_FAMILY_IGNORED;
+                transferBarrier.dstQueueFamilyIndex =
+                    VK_QUEUE_FAMILY_IGNORED;
+                transferBarrier.buffer = destinationBuffer;
+                transferBarrier.offset = 0;
+                transferBarrier.size = 16;
+
+                vkCmdPipelineBarrier(
+                    commandBuffer,
+                    VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_HOST_BIT,
+                    0, 0, nullptr,
+                    1, &transferBarrier,
+                    0, nullptr
+                );
+
+                VkResult endResult =
+                    vkEndCommandBuffer(commandBuffer);
+
+                if (endResult == VK_SUCCESS) {
+                    VkSubmitInfo submitInfo{};
+                    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                    submitInfo.commandBufferCount = 1;
+                    submitInfo.pCommandBuffers = &commandBuffer;
+
+                    VkResult submitResult = vkQueueSubmit(
+                        graphicsQueue, 1, &submitInfo, transferFence
+                    );
+
+                    if (submitResult == VK_SUCCESS) {
+                        VkResult waitResult = vkWaitForFences(
+                            logicalDevice, 1, &transferFence,
+                            VK_TRUE, UINT64_MAX
+                        );
+
+                        if (waitResult == VK_SUCCESS) {
+                            void* destinationMapped = nullptr;
+
+                            if (vkMapMemory(
+                                logicalDevice, destinationMemory,
+                                0, 16, 0, &destinationMapped
+                            ) == VK_SUCCESS) {
+                                uint32_t* resultData =
+                                    static_cast<uint32_t*>(
+                                        destinationMapped
+                                    );
+
+                                bool match = true;
+
+                                for (int i = 0; i < 4; i++) {
+                                    if (resultData[i] != sourceData[i]) {
+                                        match = false;
+                                    }
+                                }
+
+                                info << "GPU Buffer Copy: "
+                                     << (match ? "PASS" : "FAIL")
+                                     << "\n";
+                                info << "GPU Transfer Result: "
+                                     << (match ? "PASS" : "FAIL")
+                                     << "\n";
+
+                                vkUnmapMemory(
+                                    logicalDevice, destinationMemory
+                                );
+                            } else {
+                                info << "Destination Mapping: FAIL\n";
+                            }
+                        } else {
+                            info << "GPU Fence Wait: FAIL\n";
+                        }
+                    } else {
+                        info << "GPU Queue Submit: FAIL\n";
+                    }
+                } else {
+                    info << "Command Buffer End: FAIL\n";
+                }
+            } else {
+                info << "Command Buffer Begin: FAIL\n";
+            }
+        } else {
+            info << "Source Mapping: FAIL\n";
+        }
+    } else {
+        info << "Transfer Buffer Setup: FAIL\n";
+    }
+
+    if (sourceBuffer != VK_NULL_HANDLE) {
+        vkDestroyBuffer(logicalDevice, sourceBuffer, nullptr);
+    }
+    if (sourceMemory != VK_NULL_HANDLE) {
+        vkFreeMemory(logicalDevice, sourceMemory, nullptr);
+    }
+    if (destinationBuffer != VK_NULL_HANDLE) {
+        vkDestroyBuffer(logicalDevice, destinationBuffer, nullptr);
+    }
+    if (destinationMemory != VK_NULL_HANDLE) {
+        vkFreeMemory(logicalDevice, destinationMemory, nullptr);
+    }
+
+    vkDestroyFence(logicalDevice, transferFence, nullptr);
+    vkDestroyCommandPool(logicalDevice, commandPool, nullptr);
 
     vkDestroyDevice(logicalDevice, nullptr);
     vkDestroyInstance(instance, nullptr);
