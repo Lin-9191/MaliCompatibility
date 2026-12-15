@@ -84,9 +84,8 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
 
     if (selectedQueueFamily == UINT32_MAX) {
         vkDestroyInstance(instance, nullptr);
-        return "No graphics queue family available.";
+        return env->NewStringUTF("No graphics queue family available.");
     }
-
     float queuePriority = 1.0f;
 
     VkDeviceQueueCreateInfo queueCreateInfo{};
@@ -108,7 +107,7 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
 
     if (deviceResult != VK_SUCCESS) {
         vkDestroyInstance(instance, nullptr);
-        return "Logical Device Creation: FAIL";
+        return env->NewStringUTF("Logical Device Creation: FAIL");
     }
 
     VkPhysicalDeviceProperties properties{};
