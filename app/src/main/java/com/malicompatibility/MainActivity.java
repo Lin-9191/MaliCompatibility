@@ -3,7 +3,7 @@ package com.malicompatibility;
 import android.app.Activity;
 import android.os.Bundle;
 import android.widget.TextView;
-
+import android.widget.ScrollView;
 public class MainActivity extends Activity {
 
     static {
@@ -26,6 +26,9 @@ public class MainActivity extends Activity {
             textView.setText("GPU detection error: " + e.getMessage());
         }
 
-        setContentView(textView);
-    }
+        ScrollView scrollView = new ScrollView(this);
+scrollView.addView(textView);
+setContentView(scrollView);
+
+  }
 }
