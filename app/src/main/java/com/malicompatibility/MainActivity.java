@@ -20,7 +20,14 @@ public class MainActivity extends Activity {
     public native boolean nativeRenderFrame();
     public native void nativeStopPresentation();
 
-    private boolean presentationStarted = false;
+    private volatile boolean renderLoopRunning = false;
+    private volatile boolean presentationStarted = false;
+    private volatile boolean activityResumed = false;
+
+    private Thread renderThread;
+    private Surface currentSurface;
+    private TextView textView;
+
     private String diagnosticResult = "";
     private int presentationWidth = -1;
     private int presentationHeight = -1;
@@ -45,7 +52,7 @@ public class MainActivity extends Activity {
             )
         );
 
-        TextView textView = new TextView(this);
+        textView = new TextView(this);
         textView.setTextSize(18);
         textView.setPadding(32, 32, 32, 32);
         textView.setTextIsSelectable(true);
@@ -76,6 +83,7 @@ public class MainActivity extends Activity {
             new SurfaceHolder.Callback() {
                 @Override
                 public void surfaceCreated(SurfaceHolder holder) {
+                    currentSurface = holder.getSurface();
                 }
 
                 @Override
@@ -89,39 +97,140 @@ public class MainActivity extends Activity {
                         width != presentationWidth ||
                         height != presentationHeight;
 
-                    if (presentationStarted && sizeChanged) {
-                        nativeStopPresentation();
-                        presentationStarted = false;
+                    if (renderThread != null && sizeChanged) {
+                        stopRenderLoop();
                     }
 
-                    if (!presentationStarted) {
-                        presentationStarted =
-                            nativeStartPresentation(holder.getSurface());
-                    }
-
+                    currentSurface = holder.getSurface();
                     presentationWidth = width;
                     presentationHeight = height;
 
-                    textView.setText(
-                        diagnosticResult
-                        + "\n\n[VULKAN PRESENTATION TEST]\n"
-                        + (presentationStarted
-                            ? "Surface Presentation: PASS"
-                            : "Surface Presentation: FAIL")
-                    );
+                    if (activityResumed && !renderLoopRunning && currentSurface.isValid()) {
+                        startRenderLoop(currentSurface);
+                    }
                 }
 
                 @Override
                 public void surfaceDestroyed(SurfaceHolder holder) {
-                    if (presentationStarted) {
-                        nativeStopPresentation();
-                        presentationStarted = false;
-                    }
+                    stopRenderLoop();
 
+                    currentSurface = null;
                     presentationWidth = -1;
                     presentationHeight = -1;
                 }
             }
         );
+    }
+
+    private void startRenderLoop(Surface surface) {
+        if (renderLoopRunning || surface == null || !surface.isValid()) {
+            return;
+        }
+
+        renderLoopRunning = true;
+
+        renderThread = new Thread(() -> {
+            boolean initialized = false;
+            boolean renderFailed = false;
+
+            try {
+                initialized = nativeStartPresentation(surface);
+                presentationStarted = initialized;
+                renderFailed = !initialized;
+                final boolean startSucceeded = initialized;
+
+                runOnUiThread(() ->
+                    updatePresentationStatus(startSucceeded)
+                );
+
+                while (initialized && renderLoopRunning) {
+                    if (!nativeRenderFrame()) {
+                        initialized = false;
+                        presentationStarted = false;
+                        renderFailed = true;
+                        break;
+                    }
+
+                    try {
+                        Thread.sleep(16);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            } finally {
+                renderLoopRunning = false;
+                final boolean finalStatus = !renderFailed && presentationStarted;
+                nativeStopPresentation();
+                presentationStarted = false;
+
+                runOnUiThread(() ->
+                    updatePresentationStatus(finalStatus)
+                );
+
+                if (renderThread == Thread.currentThread()) {
+                    renderThread = null;
+                }
+            }
+        }, "VulkanRenderThread");
+
+        renderThread.start();
+    }
+
+    private void stopRenderLoop() {
+        renderLoopRunning = false;
+
+        Thread thread = renderThread;
+
+        if (thread != null && thread != Thread.currentThread()) {
+            thread.interrupt();
+
+            try {
+                thread.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        renderThread = null;
+        presentationStarted = false;
+    }
+
+    private void updatePresentationStatus(boolean success) {
+        if (textView == null) {
+            return;
+        }
+
+        textView.setText(
+            diagnosticResult
+            + "\n\n[VULKAN PRESENTATION TEST]\n"
+            + (success
+                ? "Surface Presentation: PASS"
+                : "Surface Presentation: STOPPED / FAIL")
+            + "\nRendering Mode: Continuous Render Loop"
+        );
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        stopRenderLoop();
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+
+        if (currentSurface != null && currentSurface.isValid()) {
+            startRenderLoop(currentSurface);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopRenderLoop();
+        super.onDestroy();
     }
 }
