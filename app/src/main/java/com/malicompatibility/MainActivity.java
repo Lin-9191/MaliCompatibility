@@ -23,6 +23,8 @@ public class MainActivity extends Activity {
     private volatile boolean renderLoopRunning = false;
     private volatile boolean presentationStarted = false;
     private volatile boolean activityResumed = false;
+    private volatile long renderedFrameCount = 0;
+    private volatile double currentFps = 0.0;
 
     private Thread renderThread;
     private Surface currentSurface;
@@ -132,11 +134,20 @@ public class MainActivity extends Activity {
         renderThread = new Thread(() -> {
             boolean initialized = false;
             boolean renderFailed = false;
+            long totalFrames = 0;
+            long intervalFrames = 0;
+            long fpsStartTime = System.nanoTime();
 
             try {
                 initialized = nativeStartPresentation(surface);
                 presentationStarted = initialized;
                 renderFailed = !initialized;
+
+                if (initialized) {
+                    totalFrames = 1;
+                    renderedFrameCount = 1;
+                    fpsStartTime = System.nanoTime();
+                }
                 final boolean startSucceeded = initialized;
 
                 runOnUiThread(() ->
@@ -149,6 +160,25 @@ public class MainActivity extends Activity {
                         presentationStarted = false;
                         renderFailed = true;
                         break;
+                    }
+
+                    totalFrames++;
+                    intervalFrames++;
+                    renderedFrameCount = totalFrames;
+
+                    long now = System.nanoTime();
+                    long elapsed = now - fpsStartTime;
+
+                    if (elapsed >= 1_000_000_000L) {
+                        currentFps = intervalFrames * 1_000_000_000.0 / elapsed;
+                        intervalFrames = 0;
+                        fpsStartTime = now;
+                        final long frameSnapshot = totalFrames;
+                        final double fpsSnapshot = currentFps;
+
+                        runOnUiThread(() ->
+                            updateFrameStatistics(frameSnapshot, fpsSnapshot)
+                        );
                     }
 
                     try {
@@ -194,6 +224,21 @@ public class MainActivity extends Activity {
 
         renderThread = null;
         presentationStarted = false;
+    }
+
+    private void updateFrameStatistics(long frames, double fps) {
+        if (textView == null) {
+            return;
+        }
+
+        textView.setText(
+            diagnosticResult
+            + "\n\n[VULKAN PRESENTATION TEST]\n"
+            + "Surface Presentation: PASS"
+            + "\nRendering Mode: Continuous Render Loop"
+            + "\nTotal Frames: " + frames
+            + String.format(java.util.Locale.US, "\nFPS: %.2f", fps)
+        );
     }
 
     private void updatePresentationStatus(boolean success) {
