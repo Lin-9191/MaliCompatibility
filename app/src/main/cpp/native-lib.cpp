@@ -1,5 +1,6 @@
 
 #include <jni.h>
+#include "vulkan_present.h"
 #include "graphics_shader_spv.h"
 #include "graphics_render_test.h"
 #include "compute_shader_spv.h"
@@ -986,4 +987,38 @@ Java_com_malicompatibility_MainActivity_getGpuInfo(
     vkDestroyInstance(instance, nullptr);
 
     return env->NewStringUTF(info.str().c_str());
+}
+
+static VulkanPresentState gPresentationState;
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_malicompatibility_MainActivity_nativeStartPresentation(
+    JNIEnv* env,
+    jobject,
+    jobject surface
+) {
+    if (!initializeVulkanPresentation(
+            gPresentationState, env, surface)) {
+        return JNI_FALSE;
+    }
+
+    return renderVulkanFrame(gPresentationState)
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_malicompatibility_MainActivity_nativeRenderFrame(
+    JNIEnv*,
+    jobject
+) {
+    return renderVulkanFrame(gPresentationState)
+        ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_malicompatibility_MainActivity_nativeStopPresentation(
+    JNIEnv*,
+    jobject
+) {
+    destroyVulkanPresentation(gPresentationState);
 }
